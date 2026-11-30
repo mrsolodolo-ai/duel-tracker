@@ -1858,10 +1858,23 @@ details[open] > summary { margin-bottom: 10px; }
   const option = (v, label, sel, dis) => `<option value="${esc(v)}"${sel ? ' selected' : ''}${dis ? ' disabled' : ''}>${esc(label)}</option>`;
   // Players from other alliances who are listed in the "your alliance" section too.
   const EXTRA_MATES = ['Ali ᚢ'];
-  // Alliance mates for the Insights picker (same rule as the "You" list).
-  function allianceMates() {
+  // Alliances listed under "You" beside the visitor's own (data/sf.json "listed"; WWNB since 2026-11-29, at the owner's word).
+  const listedTags = () => (S.sf && Array.isArray(S.sf.listed) ? S.sf.listed : []);
+  // Where a player stands in the "You" list: 0 the visitor's own alliance (with EXTRA_MATES); 1 the owner's alliance and
+  // the listed ones, when there are listed ones; -1 not in the list. Without listed alliances this is the old rule.
+  function mateRank(p, team, extra) {
+    const L = listedTags();
+    if (!L.length) return p.al === team || extra.has(p.key) ? 0 : -1;
+    if (p.al === team || (team === HOME_TAG && extra.has(p.key))) return 0;
+    return p.al === HOME_TAG || extra.has(p.key) || L.indexOf(p.al) >= 0 ? 1 : -1;
+  }
+  const mateTag = (p) => (p.al === HOME_TAG || listedTags().indexOf(p.al) >= 0 ? ` [${p.al}]` : '');
+  // Alliance mates for the Insights picker (same rule as the "You" list): in bracket mode the ones still in the battle.
+  // allianceMates(true) is every mate, in or out: the name search over "You" finds them all, so that somebody who is
+  // out can still pick his name (it then shows in the typed-name box, not in the list).
+  function allianceMates(all) {
     const P = fullIndex().players, team = teamAlliance(), extra = new Set(EXTRA_MATES.map(key));
-    return Object.values(P).filter((p) => p.al === team || extra.has(p.key)).sort((x, y) => byName(x.name, y.name));
+    return Object.values(P).filter((p) => mateRank(p, team, extra) >= 0 && (all || inBattle(p.name))).sort((x, y) => mateRank(x, team, extra) - mateRank(y, team, extra) || byName(x.name, y.name));
   }
   const teamLabel = (form, id) => { const q = (form || []).find((x) => x.id === id); return `team ${id}${q ? ' (' + TS[q.t] + ')' : ''}`; };
   // A player's Overlord, mythic-gear and type-bonus habits across the fights whose reports carried those details.
@@ -1943,15 +1956,19 @@ details[open] > summary { margin-bottom: 10px; }
     if (dm && id === 'set-me') return `<input id="me-name" type="text" autocomplete="off" spellcheck="false" value="${esc(S.meText != null ? S.meText : baseSettings().me)}" placeholder="Exactly as it appears in battle reports">`;
     const P = fullIndex().players, team = teamAlliance();
     const extra = new Set(EXTRA_MATES.map(key));
-    const isMate = (p) => p.al === team || extra.has(p.key);
+    const isMate = (p) => mateRank(p, team, extra) >= 0 && inBattle(p.name);
     // A saved name from outside the alliance shows in the typed-name box instead.
     const inLog = !!(me && P[meK] && isMate(P[meK]));
     const manual = !dm && (S.meManual || (!!me && !inLog));
-    const opts = memoSel(id, [FIK, meK, inLog, manual, team, S.stageState].join('|'), () => {
+    const opts = memoSel(id, [FIK, meK, inLog, manual, team, S.stageState, listedTags().join(','), koMark()].join('|'), () => {
       const G = groupInfo(), many = G.roots.length > 1;
-      const mates = Object.values(P).filter(isMate).sort((x, y) => byName(x.name, y.name));
+      const mates = Object.values(P).filter(isMate).sort((x, y) => mateRank(x, team, extra) - mateRank(y, team, extra) || byName(x.name, y.name));
+      const others = []; mates.forEach((p) => { if (mateRank(p, team, extra) === 1 && mateTag(p) && others.indexOf(p.al) < 0) others.push(p.al); });
+      // the heading names the alliances that have somebody in the list; in bracket mode it says why the list is short
+      const own = mates.some((p) => mateRank(p, team, extra) === 0), still = koBracket() ? ' · still in the knockouts' : '';
+      const head = (own ? team + (others.length ? ', then ' + others.join(', ') : still ? '' : ' · your alliance') : others.join(', ')) + still;
       let o = option('', 'Pick your name', !inLog || manual, true);
-      if (mates.length) o += `<optgroup label="${esc(team)} · your alliance">${mates.map((p) => option(p.name, meLabel(p, many, G), !manual && inLog && p.key === meK)).join('')}</optgroup>`;
+      if (mates.length) o += `<optgroup label="${esc(head)}">${mates.map((p) => option(p.name, meLabel(p, many, G) + (mateRank(p, team, extra) === 1 ? mateTag(p) : ''), !manual && inLog && p.key === meK)).join('')}</optgroup>`;
       if (!dm) o += option(OTHER, 'I’m not on this list', manual);
       return o;
     });
@@ -1975,11 +1992,20 @@ details[open] > summary { margin-bottom: 10px; }
     const P = fullIndex().players, meK = key(settings().me), sk = key(S.opp);
     const inLog = !!(S.opp && P[sk]);
     const manual = S.oppManual || (!!S.opp && !inLog);
-    const opts = memoSel('opp-pick', [FIK, meK, sk, inLog, manual, S.stageState].join('|'), () => {
+    const opts = memoSel('opp-pick', [FIK, meK, sk, inLog, manual, S.stageState, koMark()].join('|'), () => {
       const G = groupInfo(), mine = P[meK] ? G.comp[meK] : null;
       const all = Object.values(P).filter((p) => p.key !== meK);
       const list = (ps) => ps.sort((x, y) => byName(x.name, y.name)).map((p) => option(p.name, dn(p.name), !manual && inLog && p.key === sk)).join('');
       let o = option('', 'Pick your opponent', !inLog || manual, true);
+      const K = koBracket();
+      if (K) {
+        // bracket mode: the matches of the round being played, in the game's order; nobody who is out of the battle
+        const pOf = (n) => { const q = P[key(n)]; return q && q.key !== meK ? q : null; }, one = (q) => option(q.name, dn(q.name), !manual && inLog && q.key === sk), rname = koRoundName(K.cur);
+        K.cur.matches.forEach((m, i) => { const ps = m.map(pOf).filter(Boolean); if (ps.length) o += `<optgroup label="${esc(rname)} · match ${i + 1}${m.some((n) => key(n) === meK) ? ' (yours)' : ''}">${ps.map(one).join('')}</optgroup>`; });
+        // an opponent sent here from another tab who is out of the battle: the list has to show what is selected
+        if (inLog && !manual && !inBattle(S.opp)) { const r = K.outIn.get(sk); o += `<optgroup label="${r ? 'Out in the ' + esc(r.label) : 'Not in the knockouts'}">${one(P[sk])}</optgroup>`; }
+        return o;
+      }
       if (G.roots.length > 1) {
         // The semi-final groups first (the visitor's own on top, each in the order the game lists it), then everyone who went out.
         const here = new Set(), sfMe = sfOf(settings().me);
@@ -2246,7 +2272,9 @@ details[open] > summary { margin-bottom: 10px; }
       try { if (S.race && S.race.asOf && S.race.round === lr) when = new Date(S.race.asOf).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch (e) { when = ''; }
       const lastQ = (S.race && S.race.rounds) || QUAL_ROUNDS;
       notes += lr > lastQ
-        ? `<div class="note asof" id="asof"><p><b>Reports through semi-final day ${Math.floor((lr - lastQ - 1) / 6) + 1}${S.sf && S.sf.date ? ` (${esc(S.sf.date)})` : ''}.</b> Later fights are added once a day, after the day's fights are complete. Semi-final fights are numbered on from the qualifier: rounds 33 to 38 are day 1, six a day.</p></div>`
+        ? (koDay(lr)
+          ? `<div class="note asof" id="asof"><p><b>Reports through the knockout ${esc(koDay(lr).label)}${koDay(lr).date ? ` (${esc(koDay(lr).date)})` : ''}.</b> Later fights are added once a day, after the day's fights are complete. Knockout fights are numbered on from the semi-finals, which ended with round ${S.sf.ko.first - 1}.</p></div>`
+          : `<div class="note asof" id="asof"><p><b>Reports through semi-final day ${Math.floor((lr - lastQ - 1) / 6) + 1}${S.sf && S.sf.date ? ` (${esc(S.sf.date)})` : ''}.</b> Later fights are added once a day, after the day's fights are complete. Semi-final fights are numbered on from the qualifier: rounds 33 to 38 are day 1, six a day.</p></div>`)
         : lr >= lastQ
         ? `<div class="note asof" id="asof"><p><b>Reports through round ${lr}, the last qualifier round${when ? ` (last update ${esc(when)})` : ''}.</b> Matches played after that are not included until their reports are added: once a day, after the day's rounds are complete.</p></div>`
         : `<div class="note asof" id="asof"><p><b>Reports through round ${lr}.</b> Today's matches are not included until the day's rounds are complete. Reports are added once a day${when ? ` (last update ${esc(when)})` : ''}.</p></div>`;
@@ -2254,10 +2282,10 @@ details[open] > summary { margin-bottom: 10px; }
     if (S.note) notes += `<div class="note${S.noteErr ? ' err' : ''}"><p>${esc(S.note)}</p><button class="btn small" data-act="dismiss">Dismiss</button></div>`;
     document.getElementById('notes').innerHTML = notes;
     // Typing suggestions for the free-text name boxes; rebuilt only when the log changes.
-    const P = fullIndex().players, dk = FIK + '|' + key(settings().me);
+    const P = fullIndex().players, dk = FIK + '|' + key(settings().me) + '|' + koMark();
     if (DLK !== dk) {
       DLK = dk;
-      const meK = key(settings().me), names = Object.values(P);
+      const meK = key(settings().me), names = Object.values(P).filter((p) => inBattle(p.name));
       document.getElementById('dl-players').innerHTML = names.filter((p) => p.key !== meK).map((p) => `<option value="${esc(p.name)}"></option>`).join('');
       const all = document.getElementById('dl-all');
       if (all) all.innerHTML = names.map((p) => `<option value="${esc(p.name)}"></option>`).join('');
@@ -2280,6 +2308,7 @@ details[open] > summary { margin-bottom: 10px; }
   /* ---------- Next fight ---------- */
   function viewNext() {
     const ix = fullIndex();
+    koSyncOpp();
     if (isDemo() && !S.opp && !S.oppManual) setOpp(pickDemoOpp());
     if (S.opp && !S.oppForm) setOpp(S.opp);
     const mf = myForm();
@@ -2312,7 +2341,7 @@ details[open] > summary { margin-bottom: 10px; }
       <div class="field"><label class="lbl" for="me-pick">You</label>${isDemo() ? '' : findBox('me')}${meSelect('me-pick')}${meNote}${raceLine}${sfLine}</div>
       <div class="vsd" aria-hidden="true">vs</div>
       <div class="field"><label class="lbl" for="opp-pick">Opponent</label>${isDemo() ? '' : findBox('opp')}${oppSelect()}</div>
-      ${sfMates.length ? `<div class="stack"><span class="lbl">Your semi-final group ${esc(sfMe.g)}</span><div class="quick flow" role="group" aria-label="Your semi-final opponents">${sfMates.map((n) => `<button type="button" class="btn small" data-act="opp" data-name="${esc(n)}"${key(n) === key(S.opp) ? ' aria-pressed="true"' : ''}>${esc(short(nowOf(n) || n))}${sfMeeting(meName, n) ? ' <span class="rec">played</span>' : ''}</button>`).join('')}</div></div>` : ''}
+      ${koMineRow(meName)}${!koBracket() && sfMates.length ? `<div class="stack"><span class="lbl">Your semi-final group ${esc(sfMe.g)}</span><div class="quick flow" role="group" aria-label="Your semi-final opponents">${sfMates.map((n) => `<button type="button" class="btn small" data-act="opp" data-name="${esc(n)}"${key(n) === key(S.opp) ? ' aria-pressed="true"' : ''}>${esc(short(nowOf(n) || n))}${sfMeeting(meName, n) ? ' <span class="rec">played</span>' : ''}</button>`).join('')}</div></div>` : ''}
       ${likely.length ? `<div class="stack"><span class="lbl">${likely[0].chance != null ? (S.race && S.race.round ? `Likely opponent in round ${S.race.round + 1}` : 'Likely opponents') : 'Likely opponents, by record'}</span><div class="quick flow" role="group" aria-label="Likely next opponents">${likely.map((x) => `<button type="button" class="btn small" data-act="opp" data-name="${esc(x.name)}">${esc(short(x.name.replace(/^\[Example\] /, '')))} <span class="rec">${x.chance != null ? pct(x.chance) : `${x.w}–${x.l}`}</span></button>`).join('')}</div></div>` : ''}`;
     const manualOpp = S.oppManual || (!!S.opp && !pl);
     if (S.opp || manualOpp) {
@@ -2971,7 +3000,70 @@ details[open] > summary { margin-bottom: 10px; }
   const nowOf = (name) => (S.sf && S.sf.now && S.sf.now[name]) || '';
   const dn = (name) => (nowOf(name) ? `${name} (now ${nowOf(name)})` : name);
   // "round 12", or for the stages after the qualifier "semi-final day 1, fight 5" (six fights a day)
-  const rn = (r) => { r = +r; if (!(r > QUAL_ROUNDS)) return 'round ' + r; const k = r - QUAL_ROUNDS - 1; return `semi-final day ${Math.floor(k / 6) + 1}, fight ${(k % 6) + 1}`; };
+  // The knockouts (data/sf.json "ko", there from the first knockout day): the day a round belongs to, or null.
+  function koDay(r) {
+    const K = S.sf && S.sf.ko, L = K && Array.isArray(K.days) ? K.days : [];
+    r = +r;
+    for (const d of L) if (r >= d.first && r <= d.last) return { n: d.n, label: d.label, short: d.short || d.label, date: d.date || '', i: r - d.first + 1, first: d.first, last: d.last };
+    return null;
+  }
+  // The knockout bracket (data/sf.json "ko".bracket): typed in from the owner's screenshots of the game's Matchup tab; later
+  // rounds are added by the build from the knockout fights. While it is on file the pickers of Odds and the opponent list
+  // of Next fight show the bracket's players only. Nobody is removed from the data.
+  let KOB = null, KOBsrc = null, KOAT = null;
+  function flat2(ms) { return ms.reduce((a, m) => a.concat(m), []); }
+  function koBracket() {
+    const B = S.sf && S.sf.ko && S.sf.ko.bracket;
+    if (!B || !Array.isArray(B.rounds)) return null;
+    if (KOBsrc !== B) {
+      const rounds = B.rounds.filter((r) => r && Array.isArray(r.matches) && r.matches.length && r.matches.every((m) => Array.isArray(m) && m.length === 2));
+      KOBsrc = B; KOB = null;
+      if (rounds.length) {
+        const cur = rounds[rounds.length - 1], opp = new Map(), at = new Map(), outIn = new Map();
+        cur.matches.forEach((m, i) => { opp.set(key(m[0]), m[1]); opp.set(key(m[1]), m[0]); at.set(key(m[0]), i); at.set(key(m[1]), i); });
+        // the round a player went out in: the last one he was in, when a later round is on file
+        rounds.forEach((r, ri) => { if (ri === rounds.length - 1) return; const next = new Set(flat2(rounds[ri + 1].matches).map(key)); flat2(r.matches).forEach((n) => { if (!next.has(key(n))) outIn.set(key(n), r); }); });
+        KOB = { B, rounds, cur, opp, at, outIn };
+      }
+    }
+    return KOB;
+  }
+  const koMark = () => { const K = koBracket(); return K ? K.B.seen + '|' + K.rounds.length : ''; };
+  // Still in the battle: in the round being played. Without a bracket everybody is, and the page is what it was. Every
+  // dropdown that lists names goes by this (the owner's word of 2026-11-29 22:07).
+  const inBattle = (name) => { const K = koBracket(); return !K || !!(name && K.at.has(key(name))); };
+  // his opponent in the round being played ('' when he is not in it)
+  const koOpp = (name) => { const K = koBracket(); return (K && name && K.opp.get(key(name))) || ''; };
+  // the two players of the neighbouring match: he meets the winner if he wins (nobody in the final)
+  const koThen = (name) => { const K = koBracket(), i = K && name ? K.at.get(key(name)) : undefined; return i == null || K.cur.matches.length < 2 ? [] : K.cur.matches[i ^ 1] || []; };
+  const koRoundName = (r) => String(r.label || 'knockout').charAt(0).toUpperCase() + String(r.label || 'knockout').slice(1);
+  // Bracket mode on Next fight: whenever the name under "You" changes, the opponent is that player's opponent of the round
+  // being played; an opponent who is out of the battle gives way to him (or to nobody). The same on the first draw of a
+  // visit, unless an opponent was already chosen on another tab ("Scout as next opponent", the Race tab): he stays.
+  function koSyncOpp() {
+    const K = koBracket();
+    if (!K || isDemo()) return;
+    const meN = settings().me, mine = koOpp(meN), mark = koMark() + '|' + key(meN);
+    if (KOAT !== mark) {
+      const first = KOAT === null;
+      KOAT = mark;
+      if (first && S.opp) return;
+      if (S.oppManual) { S.oppManual = false; S.oppText = null; }
+      if (mine) { if (key(S.opp) !== key(mine)) setOpp(mine); }
+      else if (S.opp && !inBattle(S.opp)) { S.opp = ''; S.oppForm = null; }
+      return;
+    }
+    if (!S.opp && !S.oppManual && mine) setOpp(mine);
+  }
+  // Under the pickers of Next fight: the visitor's match of the round and the two he could face next
+  function koMineRow(meName) {
+    const K = koBracket(), o = K ? koOpp(meName) : '';
+    if (!K || !o) return '';
+    const btn = (n) => `<button type="button" class="btn small" data-act="opp" data-name="${esc(n)}"${key(n) === key(S.opp) ? ' aria-pressed="true"' : ''}>${esc(short(nowOf(n) || n))}</button>`, then = koThen(meName);
+    return `<div class="stack"><span class="lbl">${esc(koRoundName(K.cur))}${K.cur.date ? ' · ' + esc(K.cur.date) : ''} · you face</span><div class="quick flow" role="group" aria-label="Your knockout match">${btn(o)}</div>` +
+      (then.length ? `<span class="lbl">Then the winner of</span><div class="quick flow" role="group" aria-label="Your possible next opponents">${then.map(btn).join('')}</div>` : '') + `</div>`;
+  }
+  const rn = (r) => { r = +r; if (!(r > QUAL_ROUNDS)) return 'round ' + r; const kd = koDay(r); if (kd) return `knockout ${kd.label}, fight ${kd.i}`; const k = r - QUAL_ROUNDS - 1; return `semi-final day ${Math.floor(k / 6) + 1}, fight ${(k % 6) + 1}`; };
   const fmtSc = (v) => (v / 1e6).toFixed(2) + 'M';
   // Place in the semi-final group table (by total score) once fights are in: { g, pos, score, won, n }
   function sfStand(name) {
@@ -2981,23 +3073,32 @@ details[open] > summary { margin-bottom: 10px; }
     return i < 0 || !rows[i][3] ? null : { g: at.g, pos: i + 1, score: rows[i][1], won: rows[i][2], n: rows[i][3] };
   }
   // The semi-final meeting of two players, if it is played: rounds won by each and the day
-  let SFM = null;
+  let SFM = null, KOM = null;
   function sfMeeting(a, b) {
     if (!S.sfF.length) return null;
-    if (!SFM) { SFM = new Map(); S.sfF.forEach((f) => { const x = key(f.a.name), y = key(f.b.name), k = x < y ? x + '|' + y : y + '|' + x, m = SFM.get(k) || SFM.set(k, { w: {}, last: 0 }).get(k); const w = f.win === 'a' ? x : y; m.w[w] = (m.w[w] || 0) + 1; m.last = Math.max(m.last, +f.round); }); }
+    if (!SFM) { SFM = new Map(); KOM = new Map(); S.sfF.forEach((f) => { const M = f.ko ? KOM : SFM, x = key(f.a.name), y = key(f.b.name), k = x < y ? x + '|' + y : y + '|' + x, m = M.get(k) || M.set(k, { w: {}, last: 0 }).get(k); const w = f.win === 'a' ? x : y; m.w[w] = (m.w[w] || 0) + 1; m.last = Math.max(m.last, +f.round); }); }
     const x = key(a), y = key(b), m = SFM.get(x < y ? x + '|' + y : y + '|' + x);
     return m ? { wa: m.w[x] || 0, wb: m.w[y] || 0, day: Math.floor((m.last - QUAL_ROUNDS - 1) / 6) + 1 } : null;
   }
+  // The knockout match of two players, if it is played: fights won by each and the name of the round
+  function koMeeting(a, b) {
+    if (!S.sfF.length || !(S.sf && S.sf.ko)) return null;
+    sfMeeting(a, b);
+    const x = key(a), y = key(b), m = KOM.get(x < y ? x + '|' + y : y + '|' + x), kd = m ? koDay(m.last) : null;
+    return m ? { wa: m.w[x] || 0, wb: m.w[y] || 0, label: kd ? kd.label : 'knockout' } : null;
+  }
   // Under the opponent on Next fight: what he fielded in every semi-final fight, newest day first
   function sfBlock(pl) {
-    const es = pl ? pl.entries.filter((e) => e.round > QUAL_ROUNDS) : [];
-    if (!es.length) return '';
+    const all = pl ? pl.entries.filter((e) => e.round > QUAL_ROUNDS) : [], es = all.filter((e) => !koDay(e.round)), ks = all.filter((e) => koDay(e.round));
+    if (!all.length) return '';
     const st = sfStand(pl.name), won = es.filter((e) => e.won).length;
     const row = (e) => {
-      const k = e.round - QUAL_ROUNDS - 1, ov = e.ex && e.ex.ov != null ? e.form.find((q) => q.id === e.ex.ov) : null;
-      return `<li><span class="sfx-n">Day ${Math.floor(k / 6) + 1} · ${(k % 6) + 1}</span><span class="sfx-o">v ${esc(short(nowOf(e.oppName) || e.oppName))}</span>${minis(e.form)}<span class="sfx-v">${ov ? 'Overlord ' + TS[ov.t] : ''}</span><b class="${e.won ? 'sfx-w' : 'sfx-l'}">${e.won ? 'won' : 'lost'}</b></li>`;
+      const k = e.round - QUAL_ROUNDS - 1, kd = koDay(e.round), ov = e.ex && e.ex.ov != null ? e.form.find((q) => q.id === e.ex.ov) : null;
+      return `<li><span class="sfx-n">${kd ? `${esc(kd.short)} · ${kd.i}` : `Day ${Math.floor(k / 6) + 1} · ${(k % 6) + 1}`}</span><span class="sfx-o">v ${esc(short(nowOf(e.oppName) || e.oppName))}</span>${minis(e.form)}<span class="sfx-v">${ov ? 'Overlord ' + TS[ov.t] : ''}</span><b class="${e.won ? 'sfx-w' : 'sfx-l'}">${e.won ? 'won' : 'lost'}</b></li>`;
     };
-    return `<details class="sfx" id="sfx" open><summary>Semi-finals: ${won} of ${plural(es.length, 'round')} won${st ? ` · ${ordinal(st.pos)} in group ${esc(st.g)} on ${fmtSc(st.score)}` : ''}</summary><ul>${es.slice().reverse().map(row).join('')}</ul><p class="meta">Order of his squads in each fight, slot 1 first. Each opponent is met three times in a row.</p></details>`;
+    const kox = ks.length ? `<details class="sfx" id="kox" open><summary>Knockouts: ${ks.filter((e) => e.won).length} of ${plural(ks.length, 'fight')} won</summary><ul>${ks.slice().reverse().map(row).join('')}</ul></details>` : '';
+    if (!es.length) return kox;
+    return kox + `<details class="sfx" id="sfx" open><summary>Semi-finals: ${won} of ${plural(es.length, 'round')} won${st ? ` · ${ordinal(st.pos)} in group ${esc(st.g)} on ${fmtSc(st.score)}` : ''}</summary><ul>${es.slice().reverse().map(row).join('')}</ul><p class="meta">Order of his squads in each fight, slot 1 first. Each opponent is met three times in a row.</p></details>`;
   }
   function loadStage() {
     if (S.stageState) return;
@@ -3024,21 +3125,24 @@ details[open] > summary { margin-bottom: 10px; }
   function findHits(side, q) {
     const n = findNorm(q);
     if (!n) return null;
-    const meK = key(settings().me), pool = side === 'me' ? allianceMates() : Object.values(fullIndex().players).filter((pl) => pl.key !== meK), hits = [];
+    const meK = key(settings().me), pool = side === 'me' ? allianceMates(true) : Object.values(fullIndex().players).filter((pl) => pl.key !== meK && inBattle(pl.name)), hits = [];
     pool.forEach((pl) => { const at = (pl.fnorm || (pl.fnorm = findNorm(pl.name) + (nowOf(pl.name) ? '|' + findNorm(nowOf(pl.name)) : ''))).indexOf(n); if (at >= 0) hits.push({ pl, at, sf: sfOf(pl.name) }); });
     // names that start with what was typed first, then players still in the event, then by name
-    hits.sort((x, y) => (x.at ? 1 : 0) - (y.at ? 1 : 0) || (x.sf ? 0 : 1) - (y.sf ? 0 : 1) || byName(x.pl.name, y.pl.name));
+    const K = koBracket(), late = (h) => (K ? (inBattle(h.pl.name) ? 0 : 1) : h.sf ? 0 : 1);
+    hits.sort((x, y) => (x.at ? 1 : 0) - (y.at ? 1 : 0) || late(x) - late(y) || byName(x.pl.name, y.pl.name));
     return hits;
   }
   function findHTML(side) {
     const q = FIND[side], hits = findHits(side, q);
     if (!hits) return '';
-    if (!hits.length) return `<p class="meta">No ${side === 'me' ? 'alliance member' : 'player'} found for “${esc(String(q).trim())}”.</p>`;
-    const tag = (h) => (h.sf ? 'group ' + h.sf.g : S.stage ? 'out' : '');
+    const K = koBracket();
+    if (!hits.length) return `<p class="meta">No ${side === 'me' ? 'alliance member' : K ? 'player still in the knockouts' : 'player'} found for “${esc(String(q).trim())}”.</p>`;
+    // in bracket mode a hit is either still in (no tag) or out; before, the semi-final group
+    const tag = (h) => (K ? (inBattle(h.pl.name) ? '' : 'out') : h.sf ? 'group ' + h.sf.g : S.stage ? 'out' : '');
     return `<div class="quick flow" role="group" aria-label="Search results">${hits.slice(0, 8).map((h) => `<button type="button" class="btn small" data-act="find-${side}" data-name="${esc(h.pl.name)}">${esc(short(h.pl.name))}${nowOf(h.pl.name) ? ` <span class="rec">now ${esc(short(nowOf(h.pl.name)))}</span>` : ''}${tag(h) ? ` <span class="rec">${tag(h)}</span>` : ''}</button>`).join('')}</div>` +
       (hits.length > 8 ? `<p class="meta">${hits.length - 8} more. Keep typing to narrow it down.</p>` : '');
   }
-  const findBox = (side) => `<input id="${side}-find" class="find" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="${side === 'me' ? 'Search your name' : 'Search any player'}" aria-label="${side === 'me' ? 'Search your name' : 'Search for an opponent'}" value="${esc(FIND[side])}"><div id="${side}-found" class="found">${findHTML(side)}</div>`;
+  const findBox = (side) => `<input id="${side}-find" class="find" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="${side === 'me' ? 'Search your name' : koBracket() ? 'Search the bracket' : 'Search any player'}" aria-label="${side === 'me' ? 'Search your name' : 'Search for an opponent'}" value="${esc(FIND[side])}"><div id="${side}-found" class="found">${findHTML(side)}</div>`;
   function findPick(side, name) {
     FIND[side] = '';
     if (side === 'me') pickMe(name); else { setOpp(name); S.oppOpen = false; render(); }
@@ -3532,6 +3636,20 @@ details[open] > summary { margin-bottom: 10px; }
   // The pickers: the 128 still in, by semi-final group in the order the game lists them; then everyone who went out in the qualifier.
   // "first": a semi-final group to bring to the top of the list (player one's group, in player two's list), with whose group it is.
   function odOptions(sel, first, whose) {
+    const K = koBracket();
+    if (K) {
+      // bracket mode: both pickers list the matches of the round being played, in the game's order; nobody who is out
+      const P = OD.d.players;
+      if (OD.koptsFor !== K) {
+        const byN = OD.d.byName, opt = (n) => { const x = P[byN[n]]; return x ? `<option value="${x.i}">${esc(dn(x.name))}</option>` : ''; }, rname = koRoundName(K.cur);
+        OD.kopts = K.cur.matches.map((m, i) => `<optgroup label="${esc(rname)} · match ${i + 1}">${opt(m[0])}${opt(m[1])}</optgroup>`).join(''); OD.koptsFor = K;
+      }
+      const mark = `<option value="${sel}">`;
+      if (OD.kopts.indexOf(mark) >= 0) return OD.kopts.replace(mark, `<option value="${sel}" selected>`);
+      // a player from outside the round cannot be picked here; should one be on show anyway, the list names him
+      const x = P[sel], r = x ? K.outIn.get(key(x.name)) : null;
+      return OD.kopts + (x ? `<optgroup label="${r ? 'Out in the ' + esc(r.label) : 'Not in the knockouts'}"><option value="${x.i}" selected>${esc(dn(x.name))}</option></optgroup>` : '');
+    }
     if (!OD.opts) {
       const inn = {}, out = {};
       OD.d.players.forEach((x) => { const o = x.sf ? inn : out, g = x.sf || x.g; (o[g] = o[g] || []).push(x); });
@@ -3556,8 +3674,23 @@ details[open] > summary { margin-bottom: 10px; }
   // Player two follows player one's semi-final group: a new player one from another group moves player two into it, and so
   // does picking the current player two as player one. Player two stays when he is already in that group (and is someone
   // else), and when player one is out of the stage.
+  // Bracket mode: under the pickers, who player one faces in the round being played and the two he could face next
+  function odKoRow(A, B) {
+    const K = koBracket();
+    if (!K || !A) return '';
+    const P = OD.d.players, byN = OD.d.byName, o = koOpp(A.name), then = koThen(A.name);
+    const chip = (n) => { const x = P[byN[n]]; return x ? `<button type="button" class="od-chip${x.i === B.i ? ' on' : ''}" data-act="od-b" data-i="${x.i}"${x.i === B.i ? ' aria-pressed="true"' : ''}>${esc(nowOf(x.name) || x.name)}</button>` : ''; };
+    if (!o) { const r = K.outIn.get(key(A.name)); return r ? `<div class="od-grp"><div class="od-lbl">${esc(A.name)} went out in the ${esc(r.label)}</div></div>` : ''; }
+    return `<div class="od-grp"><div class="od-lbl">${esc(koRoundName(K.cur))}${K.cur.date ? ' · ' + esc(K.cur.date) : ''} · ${esc(A.name)} faces</div><div class="od-chips" role="group" aria-label="${esc(A.name)}’s knockout match">${chip(o)}</div>` +
+      (then.length ? `<div class="od-lbl">Then the winner of</div><div class="od-chips" role="group" aria-label="${esc(A.name)}’s possible next opponents">${then.map(chip).join('')}</div>` : '') + `</div>`;
+  }
   function odFollow() {
     const P = OD.d.players, A = P[OD.a], B = P[OD.b];
+    if (koBracket()) {       // bracket mode: player two is player one's opponent of the round; he stays when player one is out
+      const o = A ? koOpp(A.name) : '', j = o ? OD.d.byName[o] : null;
+      if (j != null && P[j]) OD.b = j;
+      return;
+    }
     if (!A || !A.sf || (B && B.sf === A.sf && B.i !== A.i)) return;
     const N = odNear(A);
     if (N) OD.b = N.i;
@@ -3565,6 +3698,18 @@ details[open] > summary { margin-bottom: 10px; }
   // Opening match: the visitor's own semi-final group and the opponent not met yet that the model has closest; without one, ROaR's closest match still to play.
   function odOpening() {
     const d = OD.d, P = d.players, me = P[d.byName[settings().me]];
+    const K = koBracket();
+    if (K) {
+      // bracket mode: the visitor's own match of the round; without one, the home alliance's closest match, else the first
+      const mineO = me ? koOpp(me.name) : '';
+      let m = mineO ? [me.name, mineO] : null;
+      if (!m) {
+        let best = null;
+        K.cur.matches.forEach((mm) => { const a = P[d.byName[mm[0]]], b = P[d.byName[mm[1]]]; if (!a || !b || !(odHome(a) || odHome(b))) return; const dd = Math.abs(odRec(a, b) - 0.5); if (!best || dd < best.dd) best = { dd, m: odHome(a) ? mm : [mm[1], mm[0]] }; });
+        m = best ? best.m : K.cur.matches[0];
+      }
+      if (d.byName[m[0]] != null && d.byName[m[1]] != null) { OD.a = d.byName[m[0]]; OD.b = d.byName[m[1]]; OD.joke = 0; return; }
+    }
     let A = me && me.sf ? me : P[d.byName['ᐧSkyeᐧ']], B = null;
     if (A && A.sf) B = odNear(A);
     if (!A || !B) { A = P[0]; B = P[1] || P[0]; }
@@ -3603,7 +3748,7 @@ details[open] > summary { margin-bottom: 10px; }
       <section class="od-card"><div class="od-pick">
         <div><label for="od-a" class="od-lbl"><span class="od-sq" style="background:var(--o-a)" aria-hidden="true"></span>Player one</label><select id="od-a">${odOptions(A.i)}</select></div>
         <div><label for="od-b" class="od-lbl"><span class="od-sq" style="background:var(--o-b)" aria-hidden="true"></span>Player two</label><select id="od-b">${odOptions(B.i, A.sf, A.name)}</select></div>
-      </div>${mates.length ? `<div class="od-grp"><div class="od-lbl">Group ${esc(A.sf)} · can face ${esc(A.name)}</div><div class="od-chips" role="group" aria-label="Players in ${esc(A.name)}’s semi-final group">${mates.map((x) => `<button type="button" class="od-chip${x.i === B.i ? ' on' : ''}" data-act="od-b" data-i="${x.i}"${x.i === B.i ? ' aria-pressed="true"' : ''}>${esc(nowOf(x.name) || x.name)}${sfMeeting(A.name, x.name) ? ' <span class="od-done">played</span>' : ''}</button>`).join('')}</div></div>` : ''}</section>
+      </div>${odKoRow(A, B)}${!koBracket() && mates.length ? `<div class="od-grp"><div class="od-lbl">Group ${esc(A.sf)} · can face ${esc(A.name)}</div><div class="od-chips" role="group" aria-label="Players in ${esc(A.name)}’s semi-final group">${mates.map((x) => `<button type="button" class="od-chip${x.i === B.i ? ' on' : ''}" data-act="od-b" data-i="${x.i}"${x.i === B.i ? ' aria-pressed="true"' : ''}>${esc(nowOf(x.name) || x.name)}${sfMeeting(A.name, x.name) ? ' <span class="od-done">played</span>' : ''}</button>`).join('')}</div></div>` : ''}</section>
       <section class="od-card od-dial">
         <div class="od-lbl">Chance to win the match · best of 3</div>
         <svg aria-hidden="true" width="280" height="156" viewBox="0 0 280 156">
@@ -3630,7 +3775,7 @@ details[open] > summary { margin-bottom: 10px; }
         <div class="od-pips" role="img" aria-label="${esc(sureTitle)}"><span class="on"></span><span${pips >= 2 ? ' class="on"' : ''}></span><span${pips >= 3 ? ' class="on"' : ''}></span></div>
         <p class="od-sure"><b>${esc(sureTitle)}</b> ${esc(sureLine)}</p>
         ${twoLine ? `<p class="od-x" id="od-two">${esc(twoLine)}</p>` : ''}
-        ${(() => { const sm = same ? null : sfMeeting(A.name, B.name); return sm ? `<p class="od-x" id="od-played">Their semi-final meeting is played: ${esc(sm.wa >= sm.wb ? A.name : B.name)} won ${Math.max(sm.wa, sm.wb)}-${Math.min(sm.wa, sm.wb)} on day ${sm.day}. This price is for a rematch.</p>` : ''; })()}
+        ${(() => { const km = same ? null : koMeeting(A.name, B.name); if (km) return `<p class="od-x" id="od-played">Their knockout match is played (${esc(km.label)}): ${esc(km.wa >= km.wb ? A.name : B.name)} won ${Math.max(km.wa, km.wb)}-${Math.min(km.wa, km.wb)}. This price is for a rematch.</p>`; const sm = same ? null : sfMeeting(A.name, B.name); return sm ? `<p class="od-x" id="od-played">Their semi-final meeting is played: ${esc(sm.wa >= sm.wb ? A.name : B.name)} won ${Math.max(sm.wa, sm.wb)}-${Math.min(sm.wa, sm.wb)} on day ${sm.day}. This price is for a rematch.</p>` : ''; })()}
         ${!same && A.g !== B.g && !m ? '<p class="od-x">Different qualifier groups: no fights between them on record, so this price leans on builds.</p>' : ''}
       </section>
       ${T ? `<p class="od-foot">Tested on ${Number(T.n).toLocaleString('en-US')} fights it had not seen. When listed power was within 2%, the stronger player on paper won ${T.paper}% of the time and the Bookie’s pick won ${T.pick}%. In-game coins only.</p>` : ''}
